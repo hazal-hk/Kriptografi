@@ -9,7 +9,7 @@ logger = logging.getLogger("transport")
 
 #Boyutun ust siniri 10 MB olarak belirlenmistir
 MaxFrameSize = 1024 * 1024 * 10 
-HeaderFormat = "!I"  # 4 bit olarak belirtildi. Bu 4 bitlik alan, verinin boyutunu temsil eder.
+HeaderFormat = "!IB"  # 4 byte olarak belirtildi. Bu 4 bytelık alan, verinin boyutunu temsil eder.
 HeaderSize = struct.calcsize(HeaderFormat)  # 5 byte 
 
 #hatalari hangi durumlarda fırlatacağımızı belirten sınıflar  
@@ -32,7 +32,7 @@ class FrameTooLargeError(TransportError):
 
 class TCPTransport:
     def __init__(self, sock: socket.socket):
-        self.sock = sock
+        self._sock = sock
         self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self._send_lock = threading.Lock()
         self._recv_lock = threading.Lock()
@@ -52,6 +52,7 @@ class TCPTransport:
 
     def resetCounters(self)-> None:
         #Gonderilen ve alınan byte sayısını sıfırlar.
+       with self._send_lock, self._recv_lock:
         self._bytes_sent = 0
         self._bytes_received = 0
 
@@ -123,7 +124,7 @@ class TCPTransport:
     def recvFrame(self) -> tuple[int, bytes]:
         #Soketten bir çerçeve okur ve mesaj tipini ve payload verisini döndürür.
         with self._recv_lock:
-            header_bytes = self.recv_exact(HeaderSize )
+            header_bytes = self.recvExact(HeaderSize )
             payload_len, msg_type = struct.unpack(HeaderFormat, header_bytes)
 
             if payload_len > MaxFrameSize:
@@ -131,7 +132,7 @@ class TCPTransport:
                     f"Gelen frame güvenlik sinirini asiyor: {payload_len} byte"
                 )
 
-            payload = self.recv_exact(payload_len)
+            payload = self.recvExact(payload_len)
 
         logger.debug(
             "FRAME ALINDI     | tip=0x%02X | payload=%d B | toplam=%d B",
@@ -150,4 +151,4 @@ class TCPTransport:
             pass
         finally:
             self._sock.close()
-            logger.info("TCP bağlantısı kapatıldı.")
+            logger.info("TCP bağlantisi kapatildi.")
