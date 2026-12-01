@@ -1,4 +1,4 @@
-#Çalıştırma (guvenli_Sifreleme klasöründen):  python -m server.simple_server
+#denemek için yazinuz (guvenli_Sifreleme klasöründen):  python -m server.server
 import hashlib
 import logging
 import os
@@ -99,6 +99,9 @@ class SimpleServer:
             while True:
                 msg_type, payload = session.receive_message()
                 peer = self._peer(cid)
+                if secure and self._keys[cid] is None and msg_type != MessageType.KEY_EXCHANGE:
+                    self._send_error(session, ErrorCode.KEY_MISMATCH, "Once anahtar degisimi yapilmali.")
+                    continue
 
                 if msg_type == MessageType.TEXT:
                     text = ProtocolCodec.decode_text(payload)
@@ -156,6 +159,7 @@ class SimpleServer:
                 with self._lock:
                     self._sessions.pop(cid, None)
                     self._names.pop(cid, None)
+                    self._keys.pop(cid, None)
             transport.close()
 
 
