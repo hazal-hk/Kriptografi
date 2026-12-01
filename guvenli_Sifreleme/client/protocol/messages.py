@@ -3,7 +3,7 @@ from enum import IntEnum
 from dataclasses import dataclass
 from xmlrpc.client import ProtocolError
 from client.transport.tcp import TCPTransport
-from guvenli_Sifreleme.client import transport
+
 
 class MessageType(IntEnum):
     #Mesaj Tipi sabitleri
@@ -161,21 +161,19 @@ class ProtocolCodec:
             raise ProtocolError(f"Geçersiz ERROR alani: {exc}") from exc
         return ErrorPayload(error_code=code, message=msg)
 
-    class ProtocolSession:
-    
-     # Transport katmanı üzerinde protokol mesajlarını gönderip alan oturum sarmalayıcısı.
-    
+class ProtocolSession:
+# Transport katmanı üzerinde protokol mesajlarını gönderip alan oturum sarmalayıcısı.
 
-        def __init__(self, transport: TCPTransport):
-            self.transport = transport
+    def __init__(self, transport: TCPTransport):
+        self.transport = transport
 
-        def send_message(self, msg_type: MessageType, payload: bytes = b"") -> int:
-            return self.transport.sendFrame(int(msg_type), payload)
+    def send_message(self, msg_type: MessageType, payload: bytes = b"") -> int:
+        return self.transport.sendFrame(int(msg_type), payload)
 
-        def receive_message(self) -> tuple[MessageType, bytes]:
-            raw_type, payload = self.transport.recvFrame()
-            try:
-                msg_type = MessageType(raw_type)
-            except ValueError as exc:
-                raise ProtocolError(f"Bilinmeyen mesaj tipi: 0x{raw_type:02X}") from exc
-            return msg_type, payload
+    def receive_message(self) -> tuple[MessageType, bytes]:
+        raw_type, payload = self.transport.recvFrame()
+        try:
+            msg_type = MessageType(raw_type)
+        except ValueError as exc:
+            raise ProtocolError(f"Bilinmeyen mesaj tipi: 0x{raw_type:02X}") from exc
+        return msg_type, payload
