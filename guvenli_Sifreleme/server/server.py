@@ -33,6 +33,7 @@ class SimpleServer:
         self.save_dir.mkdir(parents=True, exist_ok=True)
         self._sessions: Dict[int, ProtocolSession] = {}  # istemci_id -> oturum
         self._names: Dict[int, str] = {}
+        self._keys: Dict[int, Optional[bytes]] = {}  # istemci_id -> AES anahtari
         self._lock = threading.Lock()
         self._next_id = 1
 

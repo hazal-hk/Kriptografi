@@ -1,1 +1,0 @@
-self._keys: Dict[int, Optional[bytes]] = {}  #istemci_id -> AES anahtari
