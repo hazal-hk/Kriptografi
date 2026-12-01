@@ -76,10 +76,7 @@ class SimpleServer:
             hello = ProtocolCodec.decode_hello(payload)
             name = hello.client_name
 
-            # 2. Güvenli mod henüz yok -> açikça reddet
-            if hello.mode != OperationCode.INSECURE:
-                self._send_error(session, ErrorCode.INVALID_FRAME, "Guvenli mod henuz desteklenmiyor.")
-                return
+            secure = hello.mode == OperationCode.SECURE
 
             # 3. Kayit (en fazla 2 istemci)
             with self._lock:
@@ -90,10 +87,10 @@ class SimpleServer:
                 self._next_id += 1
                 self._sessions[cid] = session
                 self._names[cid] = name
+                self._keys[cid] = None
 
             logger.info("Istemci baglandi [ID=%d | Ad=%s | Adres=%s:%d]", cid, name, addr[0], addr[1])
-            session.send_message(MessageType.ACK, b"READY")
-
+            session.send_message(MessageType.ACK, b"START_KX" if secure else b"READY")
             # 4. Dosya aktarimi durumu (bu istemciden gelen)
             file_name: Optional[str] = None
             chunks: list = []
