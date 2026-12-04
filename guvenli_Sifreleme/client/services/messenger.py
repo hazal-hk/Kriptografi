@@ -13,15 +13,18 @@ from client.protocol.messages import (
     ProtocolError,
 )
 from client.transport.tcp import TCPTransport, TransportError
+from client.security.aes_lib import AES128Lib, AESCipherError
 
 logger = logging.getLogger("service.messenger")
 CHUNK_SIZE = 4096  # 4 KB
+# Adım 5'te dinamik anahtar dağıtımı eklenene kadar geçici 16 byte test anahtarı
+TEMP_TEST_KEY = b"KTU_KRIPTO_128!!"
 
 
 class MessengerService:
     """
     İstemci uygulama (Service) katmani.
-    Sunucuya bağlanir, metin ve 4 KB parçalara bölünmüş PDF dosyalarini gönderip alır.
+    Güvensiz modda düz veri, Güvenli modda AES-128-CBC şifreli veri gönderip alir.
     """
 
     def __init__(
@@ -49,11 +52,32 @@ class MessengerService:
         self._recv_thread: Optional[threading.Thread] = None
         self._running = False
         self.mode = OperationCode.INSECURE
+        self._cipher: Optional[AES128Lib] = None
 
         # Gelen dosya birleştirme tamponu
         self._incoming_file_name: Optional[str] = None
         self._incoming_file_size: int = 0
         self._incoming_chunks: list[bytes] = []
+
+    def set_aes_key(self, key: bytes) -> None:
+        """Paylasilan 16 byte AES anahtarini aktif eder."""
+        self._cipher = AES128Lib(key)
+
+    def _pack_app_payload(self, plain_payload: bytes) -> bytes:
+        """Güvenli modda payload'u AES-128-CBC ile sifreler, güvensiz modda düz birakir."""
+        if self.mode == OperationCode.SECURE:
+            if not self._cipher:
+                raise RuntimeError("Güvenli mod aktif ancak AES anahtari tanimlanmamis!")
+            return self._cipher.encrypt(plain_payload)
+        return plain_payload
+
+    def _unpack_app_payload(self, raw_payload: bytes) -> bytes:
+        """Güvenli modda gelen payload'u AES-128-CBC ile çözer, güvensiz modda düz döner."""
+        if self.mode == OperationCode.SECURE:
+            if not self._cipher:
+                raise RuntimeError("Güvenli mod aktif ancak AES anahtari tanimlanmamis!")
+            return self._cipher.decrypt(raw_payload)
+        return raw_payload
 
     def connect(
         self,
@@ -76,6 +100,10 @@ class MessengerService:
         if msg_type != MessageType.ACK:
             raise ProtocolError(f"Beklenmeyen el sikisma yaniti: {msg_type}")
 
+        # Adım 5'te KeyExchange stratejileri eklenene kadar geçici test anahtarı
+        if self.mode == OperationCode.SECURE:
+            self.set_aes_key(TEMP_TEST_KEY)
+
         self.on_status_change(f"Bağlanildi ({host}:{port}) | Mod: {mode.name}")
 
         self._running = True
@@ -85,11 +113,14 @@ class MessengerService:
     def send_text(self, text: str) -> int:
         if not self._session or not self._running:
             raise RuntimeError("Sunucuya aktif bir bağlantı yok.")
-        payload = ProtocolCodec.encode_text(text)
-        return self._session.send_message(MessageType.TEXT, payload)
+        plain = ProtocolCodec.encode_text(text)
+        payload = self._pack_app_payload(plain)
+        sent = self._session.send_message(MessageType.TEXT, payload)
+        logger.info("TEXT gönderildi | %d byte | sifreli=%s", sent, self.mode == OperationCode.SECURE)
+        return sent
 
     def send_file(self, file_path: str) -> None:
-        #Seçilen PDF dosyasini 4 KB (4096 byte) parçalara bölerek gönderir.
+        # Seçilen PDF dosyasini 4 KB (4096 byte) parçalara bölerek gönderir.
         if not self._session or not self._running:
             raise RuntimeError("Sunucuya aktif bir bağlanti yok.")
 
@@ -101,8 +132,8 @@ class MessengerService:
         sha256 = hashlib.sha256()
 
         # 1. FILE_START
-        start_payload = ProtocolCodec.encode_file_start(file_size, path.name)
-        self._session.send_message(MessageType.FILE_START, start_payload)
+        start_plain = ProtocolCodec.encode_file_start(file_size, path.name)
+        self._session.send_message(MessageType.FILE_START, self._pack_app_payload(start_plain))
 
         # 2. 4 KB FILE_CHUNK paketleri
         seq_num = 0
@@ -112,20 +143,30 @@ class MessengerService:
                 if not chunk:
                     break
                 sha256.update(chunk)
-                chunk_payload = ProtocolCodec.encode_file_chunk(seq_num, chunk)
-                self._session.send_message(MessageType.FILE_CHUNK, chunk_payload)
+                chunk_plain = ProtocolCodec.encode_file_chunk(seq_num, chunk)
+                self._session.send_message(MessageType.FILE_CHUNK, self._pack_app_payload(chunk_plain))
                 seq_num += 1
 
         # 3. FILE_END (SHA-256 özeti)
-        end_payload = ProtocolCodec.encode_file_end(sha256.digest())
-        self._session.send_message(MessageType.FILE_END, end_payload)
-        self.on_status_change(f"Dosya gönderildi: {path.name} ({seq_num} parca, {file_size} byte)")
+        end_plain = ProtocolCodec.encode_file_end(sha256.digest())
+        self._session.send_message(MessageType.FILE_END, self._pack_app_payload(end_plain))
+        self.on_status_change(
+            f"Dosya gönderildi: {path.name} ({seq_num} parca, {file_size} byte, sifreli={self.mode == OperationCode.SECURE})"
+        )
 
     def _receive_loop(self) -> None:
         assert self._session is not None
         while self._running:
             try:
-                msg_type, payload = self._session.receive_message()
+                msg_type, raw_payload = self._session.receive_message()
+
+                if msg_type == MessageType.ERROR:
+                    err = ProtocolCodec.decode_error(raw_payload)
+                    self.on_error(f"[{err.error_code.name}] {err.message}")
+                    continue
+
+                # Güvenli moddaysa gelen paketi çöz
+                payload = self._unpack_app_payload(raw_payload)
 
                 if msg_type == MessageType.TEXT:
                     text = ProtocolCodec.decode_text(payload)
@@ -160,14 +201,10 @@ class MessengerService:
                     self._incoming_file_name = None
                     self._incoming_chunks = []
 
-                elif msg_type == MessageType.ERROR:
-                    err = ProtocolCodec.decode_error(payload)
-                    self.on_error(f"[{err.error_code.name}] {err.message}")
-
-            except (TransportError, ProtocolError) as exc:
+            except (TransportError, ProtocolError, AESCipherError) as exc:
                 if self._running:
                     self._running = False
-                    self.on_error(f"Bağlanti kesildi: {exc}")
+                    self.on_error(f"Iletisim/Sifreleme hatasi: {exc}")
                 break
 
     def disconnect(self) -> None:
