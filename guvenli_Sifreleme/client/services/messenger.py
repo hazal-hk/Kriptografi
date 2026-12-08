@@ -25,7 +25,7 @@ CHUNK_SIZE = 4096  # 4 KB
 
 
 def create_kx_strategy(kx_alg: KeyExchangeAlgorithm, is_initiator: bool) -> KeyExchangeStrategy:
-    """Seçilen algoritmaya uygun anahtar dağıtım stratejisini oluşturur."""
+    #Seçilen algoritmaya uygun anahtar dağıtım stratejisini oluşturur.
     mapping = {
         KeyExchangeAlgorithm.RSA_2048: RSAKeyExchange,
         KeyExchangeAlgorithm.ECDH_P256: ECDHKeyExchange,
@@ -87,12 +87,12 @@ class MessengerService:
         return self.mode == OperationCode.INSECURE or self._key_ready.is_set()
 
     def set_aes_key(self, key: bytes) -> None:
-        """Paylasilan 16 byte AES anahtarini aktif eder."""
+        #Paylasilan 16 byte AES anahtarini aktif eder.
         self._cipher = AES128Lib(key)
         self._key_ready.set()
 
     def _pack_app_payload(self, plain_payload: bytes) -> bytes:
-        """Güvenli modda payload'u AES-128-CBC ile sifreler, güvensiz modda düz birakir."""
+        #Güvenli modda payload'u AES-128-CBC ile sifreler, güvensiz modda düz birakir.
         if self.mode == OperationCode.SECURE:
             if not self._cipher:
                 raise RuntimeError("Güvenli mod aktif ancak anahtar degisimi tamamlanmadi!")
@@ -100,7 +100,7 @@ class MessengerService:
         return plain_payload
 
     def _unpack_app_payload(self, raw_payload: bytes) -> bytes:
-        """Güvenli modda gelen payload'u AES-128-CBC ile çözer, güvensiz modda düz döner."""
+        #Güvenli modda gelen payload'u AES-128-CBC ile çözer, güvensiz modda düz döner.
         if self.mode == OperationCode.SECURE:
             if not self._cipher:
                 raise RuntimeError("Güvenli mod aktif ancak AES anahtari hazir degil!")
@@ -151,7 +151,7 @@ class MessengerService:
             self.on_status_change(f"Bağlanildi ({host}:{port}) | Oda: {self.room_id} | Mod: {mode.name}")
 
     def initiate_key_exchange(self) -> None:
-        """Anahtar degisimi baslangic paketini (varsa) karsi tarafa gönderir."""
+        #Anahtar degisimi baslangic paketini (varsa) karsi tarafa gönderir.
         if self.mode != OperationCode.SECURE or not self._kx_strategy or not self._session:
             return
         initial_msg = self._kx_strategy.start()

@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Güvenli Haberleşme İstemcisi</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --success: #10b981;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); display: flex; justify-content: center; padding: 24px; }
+    .container { width: 100%; max-width: 960px; display: grid; grid-template-columns: 320px 1fr; gap: 20px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    h2 { font-size: 1.05rem; margin-bottom: 14px; color: #e2e8f0; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    label { display: block; font-size: 0.82rem; color: var(--muted); margin: 10px 0 4px; }
+    input, select, button {
+      width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border);
+      background: #0f172a; color: var(--text); font-size: 0.9rem;
+    }
+    button { background: var(--accent); border: none; font-weight: 600; cursor: pointer; margin-top: 12px; }
+    button:hover { background: var(--accent-hover); }
+    button.secondary { background: #334155; }
+    button.danger { background: var(--danger); }
+    .badge {
+      display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+      background: #334155; color: #cbd5e1; margin-bottom: 10px;
+    }
+    .badge.connected { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .chat-box {
+      height: 360px; overflow-y: auto; background: #0f172a; border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .msg { padding: 8px 12px; border-radius: 8px; font-size: 0.9rem; line-height: 1.4; max-width: 85%; }
+    .msg.in { background: #1e293b; border: 1px solid var(--border); align-self: flex-start; }
+    .msg.out { background: #1d4ed8; align-self: flex-end; }
+    .msg.sys { background: transparent; color: var(--muted); font-size: 0.8rem; align-self: center; text-align: center; }
+    .msg.err { background: rgba(239, 68, 68, 0.15); color: #fca5a5; align-self: center; font-size: 0.85rem; }
+    .row { display: flex; gap: 8px; margin-top: 10px; }
+    .row input { flex: 1; }
+    .row button { width: auto; margin-top: 0; padding: 9px 16px; }
+    @media (max-width: 768px) { .container { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Sol Panel: Bağlantı & Kripto Ayarları -->
+    <div class="card">
+      <h2>Bağlantı ve Kripto Ayarları</h2>
+      <span id="connBadge" class="badge">Bağlı Değil</span>
+
+      <label>Sunucu IP</label>
+      <input id="host" value="127.0.0.1" />
+
+      <label>Sunucu Port</label>
+      <input id="port" type="number" value="5000" />
+
+      <label>İstemci Adı</label>
+      <input id="clientName" value="Client-A" />
+
+      <label>Oda Adı (Room ID)</label>
+      <input id="roomId" value="genel" />
+
+      <label>Çalışma Modu</label>
+      <select id="mode" onchange="toggleCryptoOptions()">
+        <option value="INSECURE">Güvensiz Mod (Şifresiz / Açık)</option>
+        <option value="SECURE" selected>Güvenli Mod (AES-128-CBC)</option>
+      </select>
+
+      <div id="cryptoOptions">
+        <label>Anahtar Dağıtım Algoritması</label>
+        <select id="kxAlg">
+          <option value="RSA_2048">RSA-2048 (OAEP-SHA256)</option>
+          <option value="DH_2048">Diffie-Hellman (DH-2048)</option>
+          <option value="ECDH_P256">ECDH (NIST P-256)</option>
+          <option value="KYBER_768">Kyber (Post-Quantum ML-KEM-768)</option>
+        </select>
+
+        <label>Oda Rolü</label>
+        <select id="role">
+          <option value="1">Başlatıcı (Initiator)</option>
+          <option value="0">Yanıtlayıcı (Responder)</option>
+        </select>
+      </div>
+
+      <button id="btnConnect" onclick="connectServer()">Sunucuya Bağlan</button>
+      <button id="btnKx" class="secondary" onclick="retriggerKx()">Anahtar Değişimini Yenile</button>
+      <button id="btnDisconnect" class="danger" onclick="disconnectServer()">Bağlantıyı Kes</button>
+    </div>
+
+    <!-- Sağ Panel: Mesajlaşma ve PDF Gönderimi -->
+    <div class="card">
+      <h2>Sohbet ve 4 KB Parçalı PDF Transferi</h2>
+      <div id="chatBox" class="chat-box">
+        <div class="msg sys">Bağlantı kurulduktan sonra mesaj ve PDF gönderebilirsiniz.</div>
+      </div>
+
+      <div class="row">
+        <input id="msgInput" placeholder="Mesajınızı yazın..." onkeydown="if(event.key==='Enter') sendText()" />
+        <button onclick="sendText()">Gönder</button>
+      </div>
+
+      <label style="margin-top: 14px;">PDF Dosyası Seç (4096 Byte Parçalı + SHA-256)</label>
+      <div class="row">
+        <input id="pdfFile" type="file" accept=".pdf,application/pdf" />
+        <button class="secondary" onclick="sendPdf()">PDF Gönder</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let lastEventId = 0;
+
+    function toggleCryptoOptions() {
+      const mode = document.getElementById("mode").value;
+      document.getElementById("cryptoOptions").style.display = mode === "SECURE" ? "block" : "none";
+    }
+
+    function appendEvent(type, text) {
+      const box = document.getElementById("chatBox");
+      const div = document.createElement("div");
+      div.className = "msg " + type;
+      div.textContent = text;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function apiPost(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "İşlem başarısız");
+      return data;
+    }
+
+    async function connectServer() {
+      try {
+        const payload = {
+          host: document.getElementById("host").value.trim(),
+          port: parseInt(document.getElementById("port").value, 10),
+          client_name: document.getElementById("clientName").value.trim(),
+          room_id: document.getElementById("roomId").value.trim(),
+          mode: document.getElementById("mode").value,
+          kx_alg: document.getElementById("kxAlg").value,
+          is_initiator: document.getElementById("role").value === "1",
+        };
+        await apiPost("/api/connect", payload);
+        const badge = document.getElementById("connBadge");
+        badge.textContent = "Bağlı (" + payload.room_id + ")";
+        badge.classList.add("connected");
+      } catch (err) {
+        appendEvent("err", "Bağlantı Hatası: " + err.message);
+      }
+    }
+
+    async function disconnectServer() {
+      try {
+        await apiPost("/api/disconnect", {});
+        const badge = document.getElementById("connBadge");
+        badge.textContent = "Bağlı Değil";
+        badge.classList.remove("connected");
+        appendEvent("sys", "Bağlantı kapatıldı.");
+      } catch (err) {
+        appendEvent("err", err.message);
+      }
+    }
+
+    async function retriggerKx() {
+      try {
+        await apiPost("/api/kx", {});
+      } catch (err) {
+        appendEvent("err", err.message);
+      }
+    }
+
+    async function sendText() {
+      const input = document.getElementById("msgInput");
+      const text = input.value.trim();
+      if (!text) return;
+      try {
+        await apiPost("/api/send_text", { text });
+        appendEvent("out", text);
+        input.value = "";
+      } catch (err) {
+        appendEvent("err", err.message);
+      }
+    }
+
+    async function sendPdf() {
+      const fileInput = document.getElementById("pdfFile");
+      if (!fileInput.files.length) {
+        appendEvent("err", "Lütfen önce bir PDF dosyası seçin.");
+        return;
+      }
+      const file = fileInput.files[0];
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const base64Data = reader.result.split(",")[1];
+          await apiPost("/api/send_file", { filename: file.name, data_b64: base64Data });
+          appendEvent("out", "PDF Gönderildi: " + file.name + " (" + file.size + " byte)");
+          fileInput.value = "";
+        } catch (err) {
+          appendEvent("err", err.message);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    setInterval(async () => {
+      try {
+        const res = await fetch("/api/events?since=" + lastEventId);
+        const data = await res.json();
+        for (const ev of data.events) {
+          lastEventId = Math.max(lastEventId, ev.id);
+          appendEvent(ev.kind, ev.text);
+        }
+      } catch (_) {}
+    }, 800);
+  </script>
+</body>
+</html>

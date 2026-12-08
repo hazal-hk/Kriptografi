@@ -95,8 +95,8 @@ class RelayServer:
                     logger.warning("3. istemci reddedildi: %s (%s)", hello.client_name, addr)
                     return
 
-                cid = self._next_id
-                self._next_id += 1
+                cid = self._nextid
+                self._nextid += 1
                 client_ctx = ClientContext(
                     client_id=cid,
                     name=hello.client_name,
