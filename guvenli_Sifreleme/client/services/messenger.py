@@ -14,18 +14,35 @@ from client.protocol.messages import (
 )
 from client.transport.tcp import TCPTransport, TransportError
 from client.security.aes_lib import AES128Lib, AESCipherError
+from client.security.key_exchange.base import KeyExchangeStrategy, KeyExchangeError
+from client.security.key_exchange.rsa_kx import RSAKeyExchange
+from client.security.key_exchange.ecdh_kx import ECDHKeyExchange
+from client.security.key_exchange.dh_kx import DHKeyExchange
+from client.security.key_exchange.kyber_kx import KyberKeyExchange
 
 logger = logging.getLogger("service.messenger")
 CHUNK_SIZE = 4096  # 4 KB
-# Adım 5'te dinamik anahtar dağıtımı eklenene kadar geçici 16 byte test anahtarı
-TEMP_TEST_KEY = b"KTU_KRIPTO_128!!"
+
+
+def create_kx_strategy(kx_alg: KeyExchangeAlgorithm, is_initiator: bool) -> KeyExchangeStrategy:
+    """Seçilen algoritmaya uygun anahtar dağıtım stratejisini oluşturur."""
+    mapping = {
+        KeyExchangeAlgorithm.RSA_2048: RSAKeyExchange,
+        KeyExchangeAlgorithm.ECDH_P256: ECDHKeyExchange,
+        KeyExchangeAlgorithm.DH_2048: DHKeyExchange,
+        KeyExchangeAlgorithm.KYBER_768: KyberKeyExchange,
+    }
+    cls = mapping.get(kx_alg)
+    if cls is None:
+        raise KeyExchangeError(f"Desteklenmeyen anahtar değişim algoritması: {kx_alg}")
+    return cls(is_initiator=is_initiator)
 
 
 class MessengerService:
-    """
-    İstemci uygulama (Service) katmani.
-    Güvensiz modda düz veri, Güvenli modda AES-128-CBC şifreli veri gönderip alir.
-    """
+    
+    #İstemci uygulama (Service) katmani.
+    #Oda (room_id) destekli el sıkışma, dinamik anahtar dağıtımı ve AES-128-CBC şifreli veri iletimi yapar.
+    
 
     def __init__(
         self,
@@ -51,23 +68,34 @@ class MessengerService:
         self._session: Optional[ProtocolSession] = None
         self._recv_thread: Optional[threading.Thread] = None
         self._running = False
+
         self.mode = OperationCode.INSECURE
+        self.kx_alg = KeyExchangeAlgorithm.NONE
+        self.room_id = "genel"
+        self.is_initiator = True
+        self._kx_strategy: Optional[KeyExchangeStrategy] = None
         self._cipher: Optional[AES128Lib] = None
+        self._key_ready = threading.Event()
 
         # Gelen dosya birleştirme tamponu
         self._incoming_file_name: Optional[str] = None
         self._incoming_file_size: int = 0
         self._incoming_chunks: list[bytes] = []
 
+    @property
+    def is_key_established(self) -> bool:
+        return self.mode == OperationCode.INSECURE or self._key_ready.is_set()
+
     def set_aes_key(self, key: bytes) -> None:
         """Paylasilan 16 byte AES anahtarini aktif eder."""
         self._cipher = AES128Lib(key)
+        self._key_ready.set()
 
     def _pack_app_payload(self, plain_payload: bytes) -> bytes:
         """Güvenli modda payload'u AES-128-CBC ile sifreler, güvensiz modda düz birakir."""
         if self.mode == OperationCode.SECURE:
             if not self._cipher:
-                raise RuntimeError("Güvenli mod aktif ancak AES anahtari tanimlanmamis!")
+                raise RuntimeError("Güvenli mod aktif ancak anahtar degisimi tamamlanmadi!")
             return self._cipher.encrypt(plain_payload)
         return plain_payload
 
@@ -75,7 +103,7 @@ class MessengerService:
         """Güvenli modda gelen payload'u AES-128-CBC ile çözer, güvensiz modda düz döner."""
         if self.mode == OperationCode.SECURE:
             if not self._cipher:
-                raise RuntimeError("Güvenli mod aktif ancak AES anahtari tanimlanmamis!")
+                raise RuntimeError("Güvenli mod aktif ancak AES anahtari hazir degil!")
             return self._cipher.decrypt(raw_payload)
         return raw_payload
 
@@ -85,12 +113,20 @@ class MessengerService:
         port: int,
         mode: OperationCode = OperationCode.INSECURE,
         kx_alg: KeyExchangeAlgorithm = KeyExchangeAlgorithm.NONE,
+        room_id: str = "genel",
+        is_initiator: bool = True,
     ) -> None:
         self.mode = mode
+        self.kx_alg = kx_alg
+        self.room_id = room_id.strip() or "genel"
+        self.is_initiator = is_initiator
+        self._cipher = None
+        self._key_ready.clear()
+
         self._transport = TCPTransport.connect(host, port)
         self._session = ProtocolSession(self._transport)
 
-        hello_payload = ProtocolCodec.encode_hello(mode, kx_alg, self.client_name)
+        hello_payload = ProtocolCodec.encode_hello(mode, kx_alg, self.client_name, self.room_id)
         self._session.send_message(MessageType.HELLO, hello_payload)
 
         msg_type, ack_payload = self._session.receive_message()
@@ -100,19 +136,36 @@ class MessengerService:
         if msg_type != MessageType.ACK:
             raise ProtocolError(f"Beklenmeyen el sikisma yaniti: {msg_type}")
 
-        # Adım 5'te KeyExchange stratejileri eklenene kadar geçici test anahtarı
-        if self.mode == OperationCode.SECURE:
-            self.set_aes_key(TEMP_TEST_KEY)
-
-        self.on_status_change(f"Bağlanildi ({host}:{port}) | Mod: {mode.name}")
-
         self._running = True
         self._recv_thread = threading.Thread(target=self._receive_loop, daemon=True)
         self._recv_thread.start()
 
+        if self.mode == OperationCode.SECURE:
+            self._kx_strategy = create_kx_strategy(kx_alg, is_initiator=self.is_initiator)
+            self.on_status_change(
+                f"Bağlanildi ({host}:{port}) | Oda: {self.room_id} | Mod: {mode.name} ({kx_alg.name})"
+            )
+            self.initiate_key_exchange()
+        else:
+            self._key_ready.set()
+            self.on_status_change(f"Bağlanildi ({host}:{port}) | Oda: {self.room_id} | Mod: {mode.name}")
+
+    def initiate_key_exchange(self) -> None:
+        """Anahtar degisimi baslangic paketini (varsa) karsi tarafa gönderir."""
+        if self.mode != OperationCode.SECURE or not self._kx_strategy or not self._session:
+            return
+        initial_msg = self._kx_strategy.start()
+        if initial_msg is not None:
+            self._session.send_message(MessageType.KEY_EXCHANGE, initial_msg)
+            self.on_status_change(
+                f"[{self.kx_alg.name}] El sikisma paketi gönderildi ({len(initial_msg)} byte)."
+            )
+
     def send_text(self, text: str) -> int:
         if not self._session or not self._running:
             raise RuntimeError("Sunucuya aktif bir bağlantı yok.")
+        if not self.is_key_established:
+            raise RuntimeError("Anahtar degisimi tamamlanmadan mesaj gönderilemez!")
         plain = ProtocolCodec.encode_text(text)
         payload = self._pack_app_payload(plain)
         sent = self._session.send_message(MessageType.TEXT, payload)
@@ -120,9 +173,10 @@ class MessengerService:
         return sent
 
     def send_file(self, file_path: str) -> None:
-        # Seçilen PDF dosyasini 4 KB (4096 byte) parçalara bölerek gönderir.
         if not self._session or not self._running:
             raise RuntimeError("Sunucuya aktif bir bağlanti yok.")
+        if not self.is_key_established:
+            raise RuntimeError("Anahtar degisimi tamamlanmadan dosya gönderilemez!")
 
         path = Path(file_path)
         if not path.is_file():
@@ -165,6 +219,19 @@ class MessengerService:
                     self.on_error(f"[{err.error_code.name}] {err.message}")
                     continue
 
+                if msg_type == MessageType.KEY_EXCHANGE:
+                    if self._kx_strategy is None:
+                        continue
+                    reply_bytes, done = self._kx_strategy.process_peer_message(raw_payload)
+                    if reply_bytes is not None:
+                        self._session.send_message(MessageType.KEY_EXCHANGE, reply_bytes)
+                    if done:
+                        self.set_aes_key(self._kx_strategy.aes_key)
+                        self.on_status_change(
+                            f"[{self.kx_alg.name}] Ortak AES-128 oturum anahtari olusturuldu! ({self._kx_strategy.aes_key.hex()[:8]}...)"
+                        )
+                    continue
+
                 # Güvenli moddaysa gelen paketi çöz
                 payload = self._unpack_app_payload(raw_payload)
 
@@ -201,10 +268,10 @@ class MessengerService:
                     self._incoming_file_name = None
                     self._incoming_chunks = []
 
-            except (TransportError, ProtocolError, AESCipherError) as exc:
+            except (TransportError, ProtocolError, AESCipherError, KeyExchangeError) as exc:
                 if self._running:
                     self._running = False
-                    self.on_error(f"Iletisim/Sifreleme hatasi: {exc}")
+                    self.on_error(f"Iletisim/Kripto hatasi: {exc}")
                 break
 
     def disconnect(self) -> None:
