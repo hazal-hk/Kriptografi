@@ -206,13 +206,11 @@ class ECDHKeyExchangeClient(BaseKeyExchange):
 
 
 class KyberKeyExchangeClient(BaseKeyExchange):
-    """
-    4. Yöntem: Kuantum Sonrası Kriptografi - Kyber (NIST ML-KEM-768)
-    - Sunucu (Responder): (ek, dk) üretir ve kapsülleme anahtarını (ek) gönderir.
-    - Client B (Initiator): Sunucunun açık anahtarı (ek) ile rastgele sırrı kapsüller
-      (encapsulate) ve oluşan şifreli kapsülü (ciphertext) sunucuya gönderir.
-    - Sunucu: Özel anahtarıyla (dk) kapsülü açarak (decapsulate) aynı sırrı elde eder.
-    """
+    # Kuantum Sonrasi Kriptografi - Kyber (NIST ML-KEM-768) Anahtar Kapsulleme (KEM)
+    # - Sunucu (Responder): (ek, dk) uretir ve kapsulleme anahtarini (ek) gonderir.
+    # - Client B (Initiator): Sunucunun acik anahtari (ek) ile rastgele sirri kapsuller
+    #   (encapsulate) ve olusan sifreli kapsulu (ciphertext) sunucuya gonderir.
+    # - Sunucu: Ozel anahtariyla (dk) kapsulu acarak (decapsulate) ayni sirri elde eder.
 
     def __init__(self, is_initiator: bool = True):
         super().__init__(is_initiator)
@@ -220,9 +218,47 @@ class KyberKeyExchangeClient(BaseKeyExchange):
 
     def initiate(self) -> bytes | None:
         if self.is_initiator:
-            # İstemci önce sunucunun kapsülleme açık anahtarını (ek) göndermesini bekler
+            # Istemci once sunucunun kapsulleme acik anahtarini (ek) gondermesini bekler
             return None
 
-        # Test amaçlı Responder rolünde çalıştırılırsa ML-KEM-768 anahtar çifti üretir
+        # Test amacli Responder rolunde calistirilirsa ML-KEM-768 anahtar cifti uretir
         encaps_key, decaps_key = ML_KEM_768.keygen()
         self._decaps_key = decaps_key
+        return encaps_key
+
+    def handle_peer_payload(self, peer_data: bytes) -> tuple[bytes | None, bool]:
+        if self.is_initiator:
+            try:
+                # Sunucunun gonderdigi encaps_key kullanarak ortak sir ve ciphertext uret
+                shared_secret, ciphertext = ML_KEM_768.encaps(peer_data)
+                # Ortak sirdan 16 byte AES-128 anahtarini turet
+                self._aes_key = derive_aes128_session_key(shared_secret, info=b"KYBER-768-AES128")
+                # Sunucunun decapsulate edebilmesi icin ciphertext'i geri gonder
+                return ciphertext, True
+            except Exception as exc:
+                raise KeyExchangeError(f"Kyber-768 kapsulleme (encaps) hatasi: {exc}") from exc
+        else:
+            if self._decaps_key is None:
+                raise KeyExchangeError("Kyber cozme anahtari (dk) baslatilmamis.")
+            try:
+                shared_secret = ML_KEM_768.decaps(self._decaps_key, peer_data)
+                self._aes_key = derive_aes128_session_key(shared_secret, info=b"KYBER-768-AES128")
+                return None, True
+            except Exception as exc:
+                raise KeyExchangeError(f"Kyber-768 acma (decaps) hatasi: {exc}") from exc
+
+
+def create_key_exchange_client(
+    algorithm: KeyExchangeAlgorithm, is_initiator: bool = True
+) -> BaseKeyExchange:
+    # Secilen algoritma koduna gore ilgili anahtar degisim stratejisi nesnesini uretir
+    mapping = {
+        KeyExchangeAlgorithm.RSA_2048: RSAKeyExchangeClient,
+        KeyExchangeAlgorithm.DH_2048: DHKeyExchangeClient,
+        KeyExchangeAlgorithm.ECDH_P256: ECDHKeyExchangeClient,
+        KeyExchangeAlgorithm.KYBER_768: KyberKeyExchangeClient,
+    }
+    strategy_cls = mapping.get(algorithm)
+    if strategy_cls is None:
+        raise KeyExchangeError(f"Desteklenmeyen anahtar degisim algoritmasi: {algorithm}")
+    return strategy_cls(is_initiator=is_initiator)
