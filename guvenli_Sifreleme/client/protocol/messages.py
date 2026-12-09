@@ -1,12 +1,11 @@
 import struct
 from enum import IntEnum
 from dataclasses import dataclass
-from xmlrpc.client import ProtocolError
 from client.transport.tcp import TCPTransport
 
 
 class MessageType(IntEnum):
-    #Mesaj Tipi sabitleri
+    # Mesaj Tipi sabitleri
     HELLO = 0x01
     KEY_EXCHANGE = 0x02
     ACK = 0x03
@@ -16,38 +15,44 @@ class MessageType(IntEnum):
     FILE_END = 0x07
     ERROR = 0xFF
 
+
 class OperationCode(IntEnum):
-    #Operasyon Kodu sabitleri
+    # Operasyon Kodu sabitleri
     INSECURE = 0x00
     SECURE = 0x01
 
 
 class KeyExchangeAlgorithm(IntEnum):
-    #Anahtar Değişim Algoritması sabitleri
+    # Anahtar Değişim Algoritması sabitleri
     NONE = 0x00
     RSA_2048 = 0x01
     DH_2048 = 0x02
     ECDH_P256 = 0x03
     KYBER_768 = 0x04
 
+
 class ErrorCode(IntEnum):
-    #Hata Kodu sabitleri
+    # Hata Kodu sabitleri
     INVALID_FRAME = 0x01
     KEY_MISMATCH = 0x02
     DECRYPT_FAILED = 0x03
     PEER_OFFLINE = 0x04
     FILE_CORRUPTED = 0x05
     TRANSFER_CANCELLED = 0x06
+    ROOM_FULL = 0x07
 
-class protocolError(Exception):
-    #Protokol hatalarını temsil eden temel sınıf
+
+class ProtocolError(Exception):
+    # Protokol hatalarını temsil eden temel sınıf
     pass
+
 
 @dataclass
 class HelloPayload:
     mode: OperationCode
     kx_algorithm: KeyExchangeAlgorithm
     client_name: str
+    room_id: str = "genel"
 
 
 @dataclass
@@ -69,28 +74,47 @@ class ErrorPayload:
 
 
 class ProtocolCodec:
-    #Protokol mesajlarının byte dizilerine dönüştürülmesi (encode) ve çözümlenmesi (decode) işlemlerini yürüten katman.
+    # Protokol mesajlarının byte dizilerine dönüştürülmesi (encode) ve çözümlenmesi (decode) işlemlerini yürüten katman.
+
     @staticmethod
-    def encode_hello(mode: OperationCode, kx_alg: KeyExchangeAlgorithm, client_name: str) -> bytes:
+    def encode_hello(
+        mode: OperationCode,
+        kx_alg: KeyExchangeAlgorithm,
+        client_name: str,
+        room_id: str = "genel",
+    ) -> bytes:
         name_bytes = client_name.encode("utf-8")
+        room_bytes = room_id.encode("utf-8")
         if not (1 <= len(name_bytes) <= 64):
-            raise ProtocolError("İstemci adı UTF-8 olarak 1 ile 64 byte arasında olmalıdır.")
-        return struct.pack("!BBB", int(mode), int(kx_alg), len(name_bytes)) + name_bytes
+            raise ProtocolError("İstemci adi UTF-8 olarak 1 ile 64 byte arasinda olmalidir.")
+        if not (1 <= len(room_bytes) <= 64):
+            raise ProtocolError("Oda adi (room_id) UTF-8 olarak 1 ile 64 byte arasinda olmalidir.")
+        return (
+            struct.pack("!BBBB", int(mode), int(kx_alg), len(name_bytes), len(room_bytes))
+            + name_bytes
+            + room_bytes
+        )
 
     @staticmethod
     def decode_hello(payload: bytes) -> HelloPayload:
-        if len(payload) < 4:
+        if len(payload) < 5:
             raise ProtocolError("HELLO payload çok kisa.")
-        mode_val, kx_val, name_len = struct.unpack("!BBB", payload[:3])
-        if len(payload) != 3 + name_len:
-            raise ProtocolError("HELLO istemci adi uzunlugu uyuşmuyor.")
+        mode_val, kx_val, name_len, room_len = struct.unpack("!BBBB", payload[:4])
+        if len(payload) != 4 + name_len + room_len:
+            raise ProtocolError("HELLO istemci/oda adi uzunlugu uyusmuyor.")
         try:
             mode = OperationCode(mode_val)
             kx_alg = KeyExchangeAlgorithm(kx_val)
-            client_name = payload[3:].decode("utf-8")
+            client_name = payload[4 : 4 + name_len].decode("utf-8")
+            room_id = payload[4 + name_len :].decode("utf-8")
         except (ValueError, UnicodeDecodeError) as exc:
             raise ProtocolError(f"Geçersiz HELLO alani: {exc}") from exc
-        return HelloPayload(mode=mode, kx_algorithm=kx_alg, client_name=client_name)
+        return HelloPayload(
+            mode=mode,
+            kx_algorithm=kx_alg,
+            client_name=client_name,
+            room_id=room_id,
+        )
 
     @staticmethod
     def encode_text(text: str) -> bytes:
@@ -113,7 +137,7 @@ class ProtocolCodec:
     @staticmethod
     def decode_file_start(payload: bytes) -> FileStartPayload:
         if len(payload) < 10:
-            raise ProtocolError("FILE_START payload çok kısa.")
+            raise ProtocolError("FILE_START payload çok kisa.")
         file_size, name_len = struct.unpack("!QH", payload[:10])
         if len(payload) != 10 + name_len:
             raise ProtocolError("FILE_START dosya adi uzunlugu uyuşmuyor.")
@@ -153,7 +177,7 @@ class ProtocolCodec:
     @staticmethod
     def decode_error(payload: bytes) -> ErrorPayload:
         if len(payload) < 1:
-            raise ProtocolError("ERROR payload boş olamaz.")
+            raise ProtocolError("ERROR payload bos olamaz.")
         try:
             code = ErrorCode(payload[0])
             msg = payload[1:].decode("utf-8")
@@ -161,8 +185,9 @@ class ProtocolCodec:
             raise ProtocolError(f"Geçersiz ERROR alani: {exc}") from exc
         return ErrorPayload(error_code=code, message=msg)
 
+
 class ProtocolSession:
-# Transport katmanı üzerinde protokol mesajlarını gönderip alan oturum sarmalayıcısı.
+    # Transport katmanı üzerinde protokol mesajlarını gönderip alan oturum sarmalayıcısı.
 
     def __init__(self, transport: TCPTransport):
         self.transport = transport
